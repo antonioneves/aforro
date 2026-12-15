@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Aforro</string>
+    <string name="import_info">A importação navega no site AforroNet (IGCP) em seu nome: autentica-se com as credenciais indicadas e abre a página de saldo para copiar a informação para o dispositivo.\n\nNenhuma informação sai do seu dispositivo exceto para o próprio site do IGCP. A importação decorre em segundo plano e demora alguns segundos.\n\nContinuar?</string>
+    <string name="alert_body">Existem novos movimentos na sua conta de Certificados de Aforro.</string>
+</resources>
