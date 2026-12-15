@@ -39,7 +39,6 @@ class AppState {
     var moves by mutableStateOf(emptyList<Store.Movement>())
     var updated by mutableLongStateOf(0L)
     var unread by mutableIntStateOf(0)
-    var color by mutableIntStateOf(0)
     var showImages by mutableStateOf(true)
     var alerts by mutableStateOf(false)
     var payAlerts by mutableStateOf(false)
@@ -59,9 +58,11 @@ class AppState {
     var about by mutableStateOf(false)
     var messages by mutableStateOf<List<Msg>?>(null)
     var msgLoading by mutableStateOf(false)
+    var msgDeleting by mutableStateOf<Msg?>(null)
     var msgMore by mutableStateOf(false) // the site has a next page
     var msgOpen by mutableStateOf<Msg?>(null)
     var msgAskDelete by mutableStateOf(false)
+    var msgSelected by mutableStateOf(emptySet<Msg>()) // on the list, chosen to delete together
     var msgBody by mutableStateOf<String?>(null) // null while loading
     var daily by mutableStateOf<List<ExtractSection>?>(null)
     var months by mutableStateOf<List<String>?>(null)
@@ -73,11 +74,28 @@ class AppState {
     var editing by mutableStateOf<Int?>(null) // index into manual rows; -1 = new
 }
 
+/** Biometric lock on return from the background: counts this app's visible activities (main + web). */
+object AppLock {
+    private var visible = 0
+    var away = false; private set
+    fun started() { visible++ }
+    /** Arms the lock when the last visible activity stops; [skip] for rotation and while the unlock prompt itself is showing. */
+    fun stopped(c: android.content.Context, skip: Boolean) { if (--visible == 0 && !skip && Store.flag(c, "biometric")) away = true }
+    fun consume() = away.also { away = false }
+}
+
+/** Body shown for a cached message the site no longer has. */
+const val DELETED = "Esta mensagem foi eliminada no site AforroNet."
+
 class MainActivity : ComponentActivity() {
     val state = AppState()
     private var sessionCreds: Store.Creds? = null // when "Lembrar" is off
     private var autoWeb: WebView? = null // daily headless import in progress
+    /** Timers for the hidden WebViews: they are never attached to a window, so their own postDelayed never runs. */
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
     private var msgWeb: WebView? = null
+    /** Requests made while [msgWeb] is still logging in: run once it is in (driving it mid-login would break the login). */
+    private var msgWaiting: MutableList<Pair<() -> Unit, (WebView) -> Unit>>? = null
     private var extWeb: WebView? = null // logged-in off-screen session while the extracts screen is open // logged-in off-screen session while the messages screen is open
 
     private val webLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -96,6 +114,7 @@ class MainActivity : ComponentActivity() {
         setContent { App(this) }
         java.io.File(filesDir, "extratos").deleteRecursively() // extracts saved by earlier versions
         if (Store.flag(this, "biometric") && savedInstanceState == null) lock()
+        if (Build.VERSION.SDK_INT >= 33) splashScreen.setSplashScreenTheme(0) // drop the per-colour splash older versions saved
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,6 +123,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onResume() { super.onResume(); reload(); autoImport() }
+    override fun onStart() { super.onStart(); AppLock.started(); if (AppLock.consume() && !state.locked) lock() }
+    override fun onStop() { super.onStop(); AppLock.stopped(this, isChangingConfigurations || state.locked) }
 
     /** Once per calendar day, on opening: refresh from IGCP in the background (only after a first manual import). */
     private fun autoImport() {
@@ -130,14 +151,14 @@ class MainActivity : ComponentActivity() {
             if (err == Scraper.AUTH_FAILED) { Store.setFlag(this, "authFailed", true); sessionCreds = null }
             if (err != null && (manual || err == Scraper.AUTH_FAILED)) state.snack = "Opps! $err"
             reload()
-            w.postDelayed({ w.destroy() }, 3000) // let the logout request go out
+            ui.postDelayed({ w.destroy() }, 3000) // let the logout request go out
         }
     }
 
     fun reload() = with(state) {
         val c = this@MainActivity
         rows = Store.all(c); subs = Store.subscriptions(c); manual = Store.manual(c); info = Store.info(c); history = Store.history(c)
-        moves = Store.movements(c); updated = Store.updated(c); unread = Store.unread(c); color = Store.color(c)
+        moves = Store.movements(c); updated = Store.updated(c); unread = Store.unread(c)
         showImages = Store.flag(c, "images", true); alerts = Store.flag(c, "alerts"); payAlerts = Store.flag(c, "payAlerts"); biometric = Store.flag(c, "biometric")
         remember = Store.creds(c) != null; creds = Store.creds(c) ?: sessionCreds
         daily = Store.extracts(c)?.let { parseDaily(it.optString("daily")) } // Movimentos shows its movements section too
@@ -179,14 +200,19 @@ class MainActivity : ComponentActivity() {
 
     /** The logged-in messages session, started on first need (the list may come from the cache). */
     private fun session(fail: () -> Unit, then: (WebView) -> Unit) {
+        msgWaiting?.let { it += fail to then; return }
         msgWeb?.let { return then(it) }
         val c = Store.creds(this) ?: sessionCreds
         if (c == null) { fail(); state.snack = "Por favor atualize os dados de acesso."; state.screen = "edit"; return }
         val w = WebView(this).also { msgWeb = it }
+        val waiting = mutableListOf(fail to then).also { msgWaiting = it }
         Scraper(w, c, Scraper.MESSAGES, false) { _, _, err ->
-            if (err == null) then(w)
+            if (msgWeb != w) return@Scraper // closed meanwhile
+            msgWaiting = null
+            if (err == null) waiting.forEach { it.second(w) }
             else {
-                fail(); state.snack = "Opps! $err"
+                msgWeb = null; w.destroy() // the next request logs in again
+                waiting.forEach { it.first() }; state.snack = "Opps! $err"
                 if (err == Scraper.AUTH_FAILED) { Store.setFlag(this, "authFailed", true); sessionCreds = null }
             }
         }
@@ -227,12 +253,12 @@ class MainActivity : ComponentActivity() {
     private fun goToPage(w: WebView, page: Int, fail: () -> Unit, then: (WebView) -> Unit) {
         var steps = 0
         val timeout = Runnable { w.webViewClient = WebViewClient(); fail() }
-        w.postDelayed(timeout, 30_000)
+        ui.postDelayed(timeout, 30_000)
         w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(v: WebView, url: String) {
-                if (url.contains("Login.aspx", true)) { w.removeCallbacks(timeout); v.webViewClient = WebViewClient(); fail(); reloadMessages(); return } // session expired
+                if (url.contains("Login.aspx", true)) { ui.removeCallbacks(timeout); v.webViewClient = WebViewClient(); fail(); reloadMessages(); return } // session expired
                 if (steps++ < page) { v.evaluateJavascript(Scraper.MSG_NEXT_JS, null); return }
-                w.removeCallbacks(timeout); v.webViewClient = WebViewClient(); then(v)
+                ui.removeCallbacks(timeout); v.webViewClient = WebViewClient(); then(v)
             }
         }
         w.loadUrl(Scraper.MESSAGES)
@@ -243,33 +269,56 @@ class MainActivity : ComponentActivity() {
         state.msgOpen = m; state.msgBody = null
         val fail = { if (state.msgOpen == m) state.msgBody = "" }
         session(fail) { w -> goToPage(w, m.page, fail) { v ->
-            v.evaluateJavascript(Scraper.msgOpenJs(m.index), null)
-            goToPageLoaded(v, fail) {
-                v.evaluateJavascript(Scraper.DIAG_JS) { android.util.Log.i("AforroWeb", "msg page: $it") } // shortcut: remove once message text reads right
-                v.evaluateJavascript(Scraper.msgBodyJs(m.subject)) { json ->
-                    val text = runCatching { JSONArray("[$json]").getString(0) }.getOrDefault("")
-                    if (state.msgOpen == m) state.msgBody = text
-                    if (text.isEmpty()) copyDiagnostic(v, "Não foi possível ler a mensagem.")
-                    state.messages = state.messages?.map { if (it == m) it.copy(unread = false) else it }
-                    saveMessages()
+            v.evaluateJavascript(Scraper.msgOpenJs(m.index, m.date, m.subject)) { ok ->
+                if (ok != "true") { // only in the cached list: deleted on the site. Say so, and refresh the list behind it
+                    if (state.msgOpen == m) state.msgBody = DELETED
+                    state.messages = state.messages?.filter { it != m }; saveMessages()
+                    state.msgLoading = true
+                    return@evaluateJavascript goToPage(v, 0, { state.msgLoading = false }) { readList(it, 0) }
+                }
+                goToPageLoaded(v, fail) {
+                    v.evaluateJavascript(Scraper.DIAG_JS) { android.util.Log.i("AforroWeb", "msg page: $it") } // shortcut: remove once message text reads right
+                    v.evaluateJavascript(Scraper.msgBodyJs(m.subject)) { json ->
+                        val text = runCatching { JSONArray("[$json]").getString(0) }.getOrDefault("")
+                        if (state.msgOpen == m) state.msgBody = text
+                        if (text.isEmpty()) copyDiagnostic(v, "Não foi possível ler a mensagem.")
+                        state.messages = state.messages?.map { if (it == m) it.copy(unread = false) else it }
+                        saveMessages()
+                    }
                 }
             }
         } }
     }
 
     /** Deletes [m] on the site, then reloads the list from its first page (later messages shift up). */
-    fun deleteMessage(m: Msg) {
-        state.msgLoading = true
-        val fail = { state.msgLoading = false; state.snack = "Não foi possível eliminar a mensagem." }
-        session(fail) { w -> deleteOnSite(w, m, fail) }
+    /** Deletes [ms] one by one, [done] of them already gone; the list reloads at the end. */
+    fun deleteMessages(ms: Collection<Msg>, done: Int = 0) {
+        state.msgSelected = emptySet()
+        val m = ms.maxWith(compareBy({ it.page }, { it.index })) // from the end: deleting it moves none of the others
+        state.msgDeleting = m
+        val fail = { if (state.msgDeleting == m) {
+            state.msgDeleting = null; state.snack = "Não foi possível eliminar a mensagem."
+            if (done > 0) reloadMessages() // some are gone: the cached list is out of date
+        } }
+        session(fail) { w -> deleteOnSite(w, m, fail) {
+            val rest = ms - m
+            if (rest.isNotEmpty()) return@deleteOnSite deleteMessages(rest, done + 1)
+            state.msgDeleting = null; state.msgOpen = null; state.messages = null
+            state.snack = if (done == 0) "Mensagem eliminada." else "${done + 1} mensagens eliminadas."
+            state.msgLoading = true
+            goToPage(w, 0, { state.msgLoading = false }) { readList(it, 0) }
+        } }
+        ui.postDelayed(fail, 90_000) // never leave it "deleting" if a step never answers
     }
 
-    private fun deleteOnSite(w: WebView, m: Msg, fail: () -> Unit) {
+    private fun deleteOnSite(w: WebView, m: Msg, fail: () -> Unit, deleted: () -> Unit) {
         val same = { list: List<Pair<String, String>> -> list.count { it == m.date to m.subject } }
         val before = same(state.messages.orEmpty().filter { it.page == m.page }.map { it.date to it.subject })
         goToPage(w, m.page, fail) { v ->
             v.evaluateJavascript(Scraper.msgDeleteJs(m.index, m.date, m.subject)) { ok ->
-                if (ok != "true") return@evaluateJavascript fail()
+                if (ok != "true") { // not on its page any more: refresh the list so it can be found again
+                    fail(); return@evaluateJavascript reloadMessages()
+                }
                 // The site may ask again in its own pop-up, or delete without loading a page:
                 // keep confirming for a while, then judge by the list itself, not by a page load.
                 var left = 10
@@ -278,21 +327,18 @@ class MainActivity : ComponentActivity() {
                     override fun run() {
                         if (checked || left-- <= 0) return
                         v.evaluateJavascript(Scraper.MSG_CONFIRM_JS) { android.util.Log.i("AforroWeb", "delete confirm: $it") }
-                        v.postDelayed(this, 1000)
+                        ui.postDelayed(this, 1000)
                     }
                 }
                 val check = {
                     if (!checked) {
-                        checked = true; v.removeCallbacks(confirm); v.webViewClient = WebViewClient()
+                        checked = true; ui.removeCallbacks(confirm); v.webViewClient = WebViewClient()
                         goToPage(w, m.page, fail) { p ->
                             p.evaluateJavascript(Scraper.MSG_LIST_JS) { json ->
                                 val a = runCatching { JSONObject(json).getJSONArray("items") }.getOrNull()
                                 val now = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { it.getString("date") to it.getString("subject") } }
                                 if (a == null || same(now) >= before) { fail(); copyDiagnostic(p, "Não foi possível eliminar a mensagem.") }
-                                else {
-                                    state.msgOpen = null; state.messages = null; state.snack = "Mensagem eliminada."
-                                    goToPage(w, 0, { state.msgLoading = false }) { readList(it, 0) }
-                                }
+                                else deleted()
                             }
                         }
                     }
@@ -306,8 +352,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                v.postDelayed(confirm, 500)
-                v.postDelayed({ check() }, 12_000)
+                ui.postDelayed(confirm, 500)
+                ui.postDelayed({ check() }, 12_000)
             }
         }
     }
@@ -315,10 +361,10 @@ class MainActivity : ComponentActivity() {
     /** Waits for the next page load (after a click), then calls [then]. */
     private fun goToPageLoaded(w: WebView, fail: () -> Unit, relogin: () -> Unit = ::reloadMessages, then: () -> Unit) {
         val timeout = Runnable { w.webViewClient = WebViewClient(); fail() }
-        w.postDelayed(timeout, 30_000)
+        ui.postDelayed(timeout, 30_000)
         w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(v: WebView, url: String) {
-                w.removeCallbacks(timeout); v.webViewClient = WebViewClient()
+                ui.removeCallbacks(timeout); v.webViewClient = WebViewClient()
                 if (url.contains("Login.aspx", true)) { fail(); relogin() } else then()
             }
         }
@@ -401,7 +447,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         w.evaluateJavascript(Scraper.monthClickJs(i), null)
-        w.postDelayed({ if (state.pdfTitle == label) showPdf(ByteArray(0), "timeout at ${w.url}") }, 30_000)
+        ui.postDelayed({ if (state.pdfTitle == label) showPdf(ByteArray(0), "timeout at ${w.url}") }, 30_000)
     }
 
     /** Downloads the PDF the site opened, with the session's cookies. */
@@ -437,15 +483,15 @@ class MainActivity : ComponentActivity() {
     }
 
     fun closeExtracts() {
-        extWeb?.let { w -> w.webViewClient = WebViewClient(); w.loadUrl(Scraper.LOGOUT); w.postDelayed({ w.destroy() }, 3000) }
+        extWeb?.let { w -> w.webViewClient = WebViewClient(); w.loadUrl(Scraper.LOGOUT); ui.postDelayed({ w.destroy() }, 3000) }
         extWeb = null
         state.pdfTitle = null
     }
 
     fun closeMessages() {
-        msgWeb?.let { w -> w.webViewClient = WebViewClient(); w.loadUrl(Scraper.LOGOUT); w.postDelayed({ w.destroy() }, 3000) }
-        msgWeb = null
-        state.msgOpen = null
+        msgWeb?.let { w -> w.webViewClient = WebViewClient(); w.loadUrl(Scraper.LOGOUT); ui.postDelayed({ w.destroy() }, 3000) }
+        msgWeb = null; msgWaiting = null
+        state.msgOpen = null; state.msgDeleting = null; state.msgSelected = emptySet()
     }
 
     private fun copyDiagnostic(w: WebView, what: String) = w.evaluateJavascript(Scraper.DIAG_JS) { d ->
@@ -501,15 +547,6 @@ class MainActivity : ComponentActivity() {
     }
 
     fun setFlag(name: String, v: Boolean) { Store.setFlag(this, name, v); reload() }
-    fun setColor(i: Int) {
-        Store.setColor(this, i); reload()
-        (0 until Palette.size).forEach { n -> // the launcher icon follows the color: enable its alias, disable the rest
-            packageManager.setComponentEnabledSetting(android.content.ComponentName(this, "$packageName.Launcher$n"),
-                if (n == i) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                android.content.pm.PackageManager.DONT_KILL_APP)
-        }
-    }
-
     fun saveManualRow(index: Int, row: Map<String, String>) {
         val rows = Store.manual(this).toMutableList()
         if (index < 0) rows.add(row) else rows[index] = row

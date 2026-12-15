@@ -1,5 +1,6 @@
 package pt.aforro.certificados
 
+import android.os.Build
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.requiredSize
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.AccountBox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +67,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -91,6 +94,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.DrawerValue
@@ -106,7 +111,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -121,6 +126,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -135,12 +141,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-/** "Cor de seleção" choices. */
-val Palette = listOf(Color(0xFF6B3FA0), Color(0xFF1F8A5B), Color(0xFFD64545), Color(0xFFC99A06), Color(0xFF2F6FD6))
-/** Second stop of each color's gradient (summary cards, swatches); dark enough for white text. */
-private val GradientEnd = listOf(Color(0xFF3B4FC4), Color(0xFF2BAE7E), Color(0xFFE8734A), Color(0xFFB8860B), Color(0xFF3B4FC4))
-private val PaletteNames = listOf("Roxo", "Verde", "Vermelho", "Amarelo", "Azul")
-private val LocalGradient = staticCompositionLocalOf { Brush.linearGradient(listOf(Palette[0], GradientEnd[0])) }
+private val LocalGradient = staticCompositionLocalOf { Brush.linearGradient(listOf(Color(0xFF6B3FA0), Color(0xFF3B4FC4))) }
 private val Muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 private val CardBg @Composable get() = MaterialTheme.colorScheme.surfaceContainerLowest
 
@@ -153,11 +154,11 @@ private val titles = mapOf(
 @Composable
 fun App(act: MainActivity) {
     val s = act.state
-    val i = s.color.coerceIn(Palette.indices)
     val dark = isSystemInDarkTheme()
-    // dark theme: a lighter tone so colored text and controls stay readable on the near-black background
-    val primary = if (dark) lerp(Palette[i], Color.White, 0.35f) else Palette[i]
-    val scheme = if (dark) darkColorScheme(
+    val ctx = LocalContext.current
+    // Android 12+: Material You colours from the wallpaper; before that, the original purple
+    val primary = if (dark) Color(0xFFA68BC6) else Color(0xFF6B3FA0)
+    val scheme = if (Build.VERSION.SDK_INT >= 31) (if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)) else if (dark) darkColorScheme(
         primary = primary, onPrimary = Color(0xFF101413), background = Color(0xFF101413), surface = Color(0xFF101413),
         surfaceContainerLowest = Color(0xFF1C2220), onSurface = Color(0xFFE8ECEA), onSurfaceVariant = Color(0xFFB4BDB9),
         outlineVariant = Color(0xFF3A423F),
@@ -165,7 +166,7 @@ fun App(act: MainActivity) {
         primary = primary, onPrimary = Color.White, background = Color(0xFFF3F5F4), surface = Color(0xFFF3F5F4),
         surfaceContainerLowest = Color.White, onSurfaceVariant = Color(0xFF5B6370), outlineVariant = Color(0xFFE5E7EB),
     )
-    CompositionLocalProvider(LocalGradient provides Brush.linearGradient(listOf(Palette[i], GradientEnd[i]))) {
+    CompositionLocalProvider(LocalGradient provides if (Build.VERSION.SDK_INT >= 31) dynamicLightColorScheme(ctx).let { Brush.linearGradient(listOf(it.primary, it.tertiary)) } else LocalGradient.current) {
     MaterialTheme(colorScheme = scheme) {
         if (s.locked) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)); return@MaterialTheme }
         val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -197,8 +198,11 @@ fun App(act: MainActivity) {
                             if ((s.screen == "moves" || s.screen == "balances") && s.pdfTitle == null) IconButton({ act.loadExtracts(force = true) }, enabled = !s.extLoading) {
                                 Icon(Icons.Default.Refresh, "Atualizar extratos")
                             }
-                            if (s.screen == "messages" && s.msgOpen != null) IconButton({ s.msgAskDelete = true }, enabled = !s.msgLoading) {
+                            if (s.screen == "messages" && s.msgOpen != null && s.msgBody != DELETED) IconButton({ s.msgAskDelete = true }, enabled = s.msgDeleting == null) {
                                 Icon(Icons.Default.Delete, "Eliminar")
+                            }
+                            if (s.screen == "messages" && s.msgOpen == null && s.msgSelected.isNotEmpty()) IconButton({ s.msgAskDelete = true }, enabled = s.msgDeleting == null) {
+                                Icon(Icons.Default.Delete, "Eliminar selecionadas")
                             }
                             if (s.screen == "messages") IconButton({
                                 s.msgOpen?.let { act.web(Scraper.MESSAGES, false, it.page, it.index) } ?: act.web(Scraper.MESSAGES, false)
@@ -209,6 +213,7 @@ fun App(act: MainActivity) {
             ) { pad ->
                 Box(Modifier.padding(pad).fillMaxSize()) {
                     if (s.importing) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+                    if (s.msgDeleting != null) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).zIndex(1f).semantics { contentDescription = "A eliminar…" })
                     // the empty home fills the screen (weights), so it must not scroll
                     val scroll = if (s.screen == "home" && s.rows.isEmpty()) Modifier else Modifier.verticalScroll(remember(s.screen) { ScrollState(0) }) // each screen opens at the top, not where the last one was
                     val pin = remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
@@ -249,7 +254,7 @@ private fun Drawer(act: MainActivity, close: () -> Unit) {
     val s = act.state
     ModalDrawerSheet {
         Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppIcon(s.color, 48.dp)
+            AppIcon(48.dp)
             Spacer(Modifier.width(12.dp))
             Column { Text("Aforro", fontWeight = FontWeight.Bold); Text("Certificados de Aforro", color = Muted, fontSize = 13.sp) }
         }
@@ -385,22 +390,19 @@ private fun updatedText(t: Long) =
         m < 1 -> "agora mesmo"; m < 60 -> "há $m min"; m < 1440 -> "há ${m / 60} h"
         m < 2880 -> "ontem"; else -> "há ${m / 1440} dias" } }
 
-private val IconFg = listOf(R.drawable.ic_launcher_fg_0, R.drawable.ic_launcher_fg_1, R.drawable.ic_launcher_fg_2, R.drawable.ic_launcher_fg_3, R.drawable.ic_launcher_fg_4)
-
-/** The launcher icon of selection color [color]: on its gradient tile, or alone (scaled up: the artwork fills about half its canvas). */
+/** The launcher icon's artwork, without its background (scaled up: it fills about half its canvas). */
 @Composable
-private fun AppIcon(color: Int, size: Dp, modifier: Modifier = Modifier, tile: Boolean = false) {
-    val i = color.coerceIn(Palette.indices)
-    Box(modifier.size(size).then(if (tile) Modifier.clip(RoundedCornerShape(size / 4)).background(Brush.linearGradient(listOf(Palette[i], GradientEnd[i]))) else Modifier),
+private fun AppIcon(size: Dp, modifier: Modifier = Modifier) {
+    Box(modifier.size(size),
         contentAlignment = Alignment.Center) {
-        Image(painterResource(IconFg[i]), null, Modifier.requiredSize(if (tile) size else size * 1.9f))
+        Image(painterResource(R.drawable.ic_launcher_fg), null, Modifier.requiredSize(size * 1.9f))
     }
 }
 
 @Composable
 private fun ColumnScope.EmptyState(act: MainActivity) {
     Spacer(Modifier.weight(1f))
-    AppIcon(act.state.color, 96.dp, Modifier.align(Alignment.CenterHorizontally), tile = true)
+    AppIcon(96.dp, Modifier.align(Alignment.CenterHorizontally))
     Text("Ainda não tem certificados", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     Text("Importe-os do site AforroNet do IGCP ou insira-os manualmente.", color = Muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.weight(1f))
@@ -760,14 +762,35 @@ private fun MessagesScreen(act: MainActivity) {
         }
     }
     if (all.isNotEmpty() && list.isEmpty()) Text("Nenhuma mensagem com estes filtros nas páginas carregadas.", color = Muted)
-    if (list.isNotEmpty()) Panel("Recebidas") {
+    val sel = s.msgSelected
+    BackHandler(sel.isNotEmpty()) { s.msgSelected = emptySet() }
+    val toggle = { m: Msg -> s.msgSelected = if (m in sel) sel - m else sel + m }
+    // the messages showing: the filtered ones, on the pages loaded so far
+    if (sel.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+        val every = sel.containsAll(list)
+        TextButton({ s.msgSelected = if (every) emptySet() else sel + list }) { Text(if (every) "Desmarcar todas" else "Selecionar todas (${list.size})") }
+    }
+    if (list.isNotEmpty()) Panel(if (sel.isEmpty()) "Recebidas" else "${sel.size} ${if (sel.size == 1) "selecionada" else "selecionadas"}") {
         list.forEach { m ->
-            Column(Modifier.fillMaxWidth().clickable { act.openMessage(m) }.padding(vertical = 6.dp)) {
-                Text(m.date, color = Muted, fontSize = 12.sp)
-                Text(m.subject, fontWeight = if (m.unread) FontWeight.Bold else FontWeight.Normal)
+            // long press starts choosing several to delete; while choosing, a tap adds or removes
+            Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = { toggle(m) }, onLongClickLabel = "Selecionar") {
+                if (sel.isEmpty()) act.openMessage(m) else toggle(m)
+            }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (sel.isNotEmpty()) Checkbox(m in sel, null, Modifier.padding(end = 16.dp)) // the row handles the tap
+                Column {
+                    Text(m.date, color = Muted, fontSize = 12.sp)
+                    Text(m.subject, fontWeight = if (m.unread) FontWeight.Bold else FontWeight.Normal)
+                }
             }
         }
     }
+    if (s.msgAskDelete && sel.isNotEmpty()) AlertDialog(
+        onDismissRequest = { s.msgAskDelete = false },
+        title = { Text("Eliminar ${sel.size} ${if (sel.size == 1) "mensagem" else "mensagens"}?") },
+        text = { Text("Serão eliminadas no site AforroNet.") },
+        confirmButton = { TextButton({ s.msgAskDelete = false; act.deleteMessages(sel) }) { Text("Eliminar") } },
+        dismissButton = { TextButton({ s.msgAskDelete = false }) { Text("Cancelar") } },
+    )
     if (s.msgLoading) Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(12.dp)); Text("A obter mensagens do site IGCP…", color = Muted)
@@ -899,15 +922,15 @@ private fun MessagePage(act: MainActivity, m: Msg) {
         when (val b = s.msgBody) {
             null -> CircularProgressIndicator()
             "" -> Text("Não foi possível ler a mensagem. Abra-a no site (canto superior direito).")
+            DELETED -> Text(b, color = Muted)
             else -> Text(b.removePrefix(m.subject).trim())
         }
     }
-    if (s.msgLoading) Text("A eliminar…", color = Muted) // the delete button is in the top bar
     if (s.msgAskDelete) AlertDialog(
         onDismissRequest = { s.msgAskDelete = false },
         title = { Text("Eliminar mensagem?") },
         text = { Text("\"${m.subject}\" será eliminada no site AforroNet.") },
-        confirmButton = { TextButton({ s.msgAskDelete = false; act.deleteMessage(m) }) { Text("Eliminar") } },
+        confirmButton = { TextButton({ s.msgAskDelete = false; act.deleteMessages(listOf(m)) }) { Text("Eliminar") } },
         dismissButton = { TextButton({ s.msgAskDelete = false }) { Text("Cancelar") } },
     )
 }
@@ -1156,19 +1179,12 @@ private fun SettingsScreen(act: MainActivity) {
     Section("Geral")
     Toggle("Mostrar imagens", s.showImages) { act.setFlag("images", it) }
     Toggle("Bloqueio biométrico", s.biometric) { act.setFlag("biometric", it) }
-    Section("Cor de seleção")
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Palette.forEachIndexed { i, c ->
-            Box(Modifier.size(44.dp).border(3.dp, if (i == s.color) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape).padding(5.dp)
-                .background(Brush.linearGradient(listOf(c, GradientEnd[i])), CircleShape).clickable { act.setColor(i) }.semantics { contentDescription = PaletteNames[i] })
-        }
-    }
     Section("Ajuda")
     NavCard("Como funciona a aplicação", Icons.Default.Warning) { s.open("help") }
     Section("Versão")
     Surface(onClick = { s.about = true }, shape = RoundedCornerShape(16.dp), color = CardBg, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppIcon(s.color, 40.dp); Spacer(Modifier.width(12.dp))
+            AppIcon(40.dp); Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) { Text("Aforro", fontWeight = FontWeight.SemiBold); Text(BuildConfig.VERSION_NAME, color = Muted, fontSize = 13.sp) }
             Icon(Icons.Default.Info, "Acerca")
         }

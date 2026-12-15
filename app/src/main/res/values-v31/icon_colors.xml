@@ -1,0 +1,6 @@
+<resources>
+    <color name="icon_bg">@android:color/system_accent1_500</color><color name="icon_bg_end">@android:color/system_accent3_700</color>
+    <color name="icon_line">@android:color/system_accent1_700</color><color name="icon_ribbon">@android:color/system_accent1_500</color><color name="icon_ribbon_end">@android:color/system_accent1_800</color>
+    <color name="icon_coin">@android:color/system_accent1_100</color><color name="icon_coin_end">@android:color/system_accent1_300</color><color name="icon_paper">@android:color/system_accent1_50</color>
+    <color name="icon_edge">@android:color/system_accent1_200</color>
+</resources>

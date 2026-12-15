@@ -13,7 +13,7 @@ Android app (Kotlin + Jetpack Compose) to follow Portuguese savings certificates
 - **Mensagens AforroNet:** the site's messages, read, opened and deleted in the app.
 - **Navegador Aforro:** opens the official site already logged in.
 - **Notifications:** a background job warns about new movements and upcoming events.
-- **Settings:** access data, biometric lock and a choice of colour, which also changes the launcher icon.
+- **Settings:** access data, and biometric lock. Colours (app, icon and splash) follow the wallpaper on Android 12+ (Material You).
 
 ## Privacy
 

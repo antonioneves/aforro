@@ -97,5 +97,9 @@ class WebActivity : Activity() {
     @Deprecated("Pre-Android 13 path; 13+ uses OnBackInvokedCallback")
     override fun onBackPressed() = back()
 
+    // back from the background with the lock on: close the logged-in site; the main screen behind asks to unlock
+    override fun onStart() { super.onStart(); AppLock.started(); if (AppLock.away) finish() }
+    override fun onStop() { super.onStop(); AppLock.stopped(this, isChangingConfigurations) }
+
     override fun onDestroy() { web.destroy(); super.onDestroy() }
 }

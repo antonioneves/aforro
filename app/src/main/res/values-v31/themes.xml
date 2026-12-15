@@ -1,7 +1,7 @@
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:forceDarkAllowed">false</item>
-        <!-- splash shows only the artwork, without the launcher icon's round background -->
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg_0</item>
+        <!-- splash shows only the artwork, without the launcher icon's round background; its colours follow the wallpaper -->
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
     </style>
 </resources>

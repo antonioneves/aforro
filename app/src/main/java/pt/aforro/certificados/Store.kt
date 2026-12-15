@@ -117,8 +117,6 @@ object Store {
 
     fun flag(c: Context, name: String, default: Boolean = false) = prefs(c).getBoolean(name, default)
     fun setFlag(c: Context, name: String, v: Boolean) = prefs(c).edit().putBoolean(name, v).apply()
-    fun color(c: Context) = prefs(c).getInt("color", 0)
-    fun setColor(c: Context, i: Int) = prefs(c).edit().putInt("color", i).apply()
     fun euribor(c: Context) = prefs(c).getString("euribor", null)?.split('|')?.takeIf { it.size == 3 }
         ?.let { Euribor.Quote(it[0].toDouble(), it[1], it[2]) }
     fun saveEuribor(c: Context, q: Euribor.Quote) = prefs(c).edit().putString("euribor", "${q.rate}|${q.date}|${q.source}").apply()

@@ -1,0 +1,7 @@
+<resources>
+    <!-- icon colours before Android 12; values-v31 takes them from the wallpaper palette -->
+    <color name="icon_bg">#7C56AB</color><color name="icon_bg_end">#3243A6</color>
+    <color name="icon_line">#553280</color><color name="icon_ribbon">#6B3FA0</color><color name="icon_ribbon_end">#452868</color>
+    <color name="icon_coin">#DACFE7</color><color name="icon_coin_end">#9E82C1</color><color name="icon_paper">#E4DCED</color>
+    <color name="icon_edge">#B9A6D6</color>
+</resources>

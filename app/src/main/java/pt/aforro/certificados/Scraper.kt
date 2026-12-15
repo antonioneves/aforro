@@ -136,18 +136,29 @@ class Scraper(
             return {more:!!__next(),items:__msgs().map(function(m){return {date:m.date,subject:m.subject,unread:m.unread};})};})()"""
         const val MSG_NEXT_JS = """(function(){$MSG_PAGER_JS var n=__next();if(n)n.click();return !!n;})()"""
         /** Ticks message [i]'s checkbox and presses "Eliminar", only if it is still the expected message. */
-        fun msgDeleteJs(i: Int, date: String, subject: String) = """(function(){$MSG_LINKS_JS var m=__msgs()[$i];
-            if(!m||m.date!=${JSONObject.quote(date)}||m.subject!=${JSONObject.quote(subject)})return false;
+        fun msgDeleteJs(i: Int, date: String, subject: String) = """(function(){${find(i, date, subject)}
+            if(!m)return false;
             var c=m.a.closest('tr').querySelector('input[type=checkbox]');
             var b=document.querySelector('a[href*=confirm_delete]')||[].filter.call(document.querySelectorAll('input,button'),function(e){return /^eliminar$/i.test((e.value||e.innerText||'').trim());})[0];
             if(!c||!b)return false;window.confirm=function(){return true;};c.checked=true;b.click();return true;})()"""
         /** Confirms the site's own "are you sure?" pop-up, if one is showing; returns what it pressed, for the log. */
         const val MSG_CONFIRM_JS = """(function(){window.confirm=function(){return true;};
+            var vis=function(e){return e.getClientRects().length>0&&getComputedStyle(e).visibility!='hidden';};
+            // AforroNet: an in-page box "Deseja apagar esta(s) mensagem(s)?" with OK / Cancelar
+            var okb=document.getElementById('bttOKvs1'); // its OK is an image link, shown by ShowMSGBOX()
+            if(okb&&window.SummaryVisible==2){okb.click();return 'OK';}
+            var q=[].filter.call(document.querySelectorAll('div,td,span,p,table'),function(e){return vis(e)&&/deseja apagar/i.test(e.innerText||'');}).pop();
+            for(var e=q;e;e=e.parentElement){var ok=[].filter.call(e.querySelectorAll('button,input,a'),function(x){return vis(x)&&/^(ok|sim|confirmar)$/i.test((x.value||x.innerText||x.alt||'').trim());})[0];
+              if(ok){ok.click();return 'OK';}}
             var b=[].filter.call(document.querySelectorAll('button,input[type=button],input[type=submit],a'),function(e){var t=(e.value||e.innerText||'').trim();
               return e.offsetParent!==null&&/^(sim|ok|confirmar|eliminar|yes)$/i.test(t)&&e.closest('[role=dialog],.ui-dialog,.modal,[id*=onfirm],[id*=opup],[class*=opup],[class*=ialog],[id*=ialog]');})[0];
             if(b){b.click();return (b.value||b.innerText).trim();}
-            return typeof confirm_delete=='function'?'none; confirm_delete='+String(confirm_delete).replace(/\s+/g,' ').slice(0,300):'none';})()"""
-        fun msgOpenJs(i: Int) = """(function(){$MSG_LINKS_JS var m=__msgs()[$i];if(!m)return false;m.a.click();return true;})()"""
+            return 'none';})()"""
+        fun msgOpenJs(i: Int, date: String? = null, subject: String? = null) =
+            """(function(){${if (date == null || subject == null) "$MSG_LINKS_JS var m=__msgs()[$i];" else find(i, date, subject)}if(!m)return false;m.a.click();return true;})()"""
+        /** Sets m to the row with this date and subject: at index [i] if it is still there, else wherever it moved (new messages shift the list). */
+        private fun find(i: Int, date: String, subject: String) = """$MSG_LINKS_JS var all=__msgs(),d=${JSONObject.quote(date)},s=${JSONObject.quote(subject)};
+            var is=function(x){return x&&x.date==d&&x.subject==s;};var m=is(all[$i])?all[$i]:all.filter(is)[0];"""
 
         // Message page: the smallest block that holds the subject plus some text past it (the body).
         fun msgBodyJs(subject: String) = """(function(s){var best=null;
